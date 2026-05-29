@@ -1,0 +1,102 @@
+package com.agrigov.security;
+
+import java.io.IOException;
+import java.util.Collections;
+
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.stereotype.Component;
+import org.springframework.web.filter.OncePerRequestFilter;
+
+import com.agrigov.service.JwtService;
+
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+
+// OncePerRequestFilter guarantees that this filter is executed exactly once per HTTP request.
+@Component
+public class JwtAuthenticationFilter extends OncePerRequestFilter {
+
+	private final JwtService jwtService;
+
+	// Dependency Injection: Brings in the service that handles token decoding and
+	// validation
+	public JwtAuthenticationFilter(JwtService jwtService) {
+		this.jwtService = jwtService;
+	}
+
+	@Override
+	protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
+			throws ServletException, IOException {
+
+		// 1. SKIP SPECIFIC ROUTES
+		// We check the URL path. If the user is trying to reset their password,
+		// they won't have a token yet, so we skip the JWT check and let the request
+		// proceed.
+		String path = request.getServletPath();
+		if (path.equals("/auth/forgot-password")) {
+			filterChain.doFilter(request, response);
+			return; // Exit the method early so we don't try to process a token
+		}
+
+		// 2. LOOK FOR THE TOKEN
+		// Check the HTTP headers for "Authorization".
+		String header = request.getHeader("Authorization");
+
+		// 3. NO TOKEN OR WRONG FORMAT
+		// If the header is missing, or doesn't start with "Bearer ", this isn't a JWT
+		// request.
+		// We pass it down the chain. If the requested route required authentication,
+		// SecurityConfig will block it later.
+		if (header == null || !header.startsWith("Bearer ")) {
+			filterChain.doFilter(request, response);
+			return;
+		}
+
+		// 4. EXTRACT THE RAW TOKEN
+		// Cut off the "Bearer " prefix (the first 7 characters) to get just the JWT
+		// string.
+		String token = header.substring(7);
+
+		// 5. VALIDATE THE TOKEN
+		// Ask the JwtService if this token is real, unexpired, and hasn't been tampered
+		// with.
+		// If it's invalid, we ignore it and pass the request down the chain
+		// unauthenticated.
+		if (!jwtService.isTokenValid(token)) {
+			filterChain.doFilter(request, response);
+			return;
+		}
+
+		// 6. EXTRACT USER DATA
+		// If the token is valid, pull the user's email (username) out of the token
+		// payload.
+		String email = jwtService.extractUsername(token);
+
+		// 7. CREATE AUTHENTICATION TICKET
+		// Bundle the user's email and their token into a Spring Security authentication
+		// object.
+		// NOTE: Collections.emptyList() means this user currently has NO roles
+		// assigned.
+		UsernamePasswordAuthenticationToken authentication = new UsernamePasswordAuthenticationToken(email, // Principal
+																											// (Who is
+																											// the
+																											// user?)
+				token, // Credentials (What proves they are who they say they are?)
+				Collections.emptyList() // Authorities/Roles (What are they allowed to do?)
+		);
+
+		// 8. LOG THE USER IN
+		// Store the authentication ticket in the SecurityContext.
+		// This tells Spring Security: "This user is officially authenticated for this
+		// request."
+		SecurityContextHolder.getContext().setAuthentication(authentication);
+
+		// 9. CONTINUE THE JOURNEY
+		// Now that the user is securely logged in, pass the request to the next filter
+		// or the final Controller endpoint.
+		filterChain.doFilter(request, response);
+	}
+}

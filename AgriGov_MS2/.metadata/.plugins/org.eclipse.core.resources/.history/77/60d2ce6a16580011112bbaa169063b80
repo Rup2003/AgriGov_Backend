@@ -1,0 +1,33 @@
+package com.example.APIGateway.security;
+
+import java.nio.charset.StandardCharsets;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.security.core.AuthenticationException;
+import org.springframework.security.web.server.ServerAuthenticationEntryPoint;
+import org.springframework.stereotype.Component;
+import org.springframework.web.server.ServerWebExchange;
+import reactor.core.publisher.Mono;
+
+@Component
+public class JwtAuthenticationEntryPoint implements ServerAuthenticationEntryPoint {
+
+	// This method triggers whenever an unauthenticated user tries to access a
+	// protected resource.
+	@Override
+	public Mono<Void> commence(ServerWebExchange exchange, AuthenticationException ex) {
+
+		//  Set the HTTP status to 401 (Unauthorized)
+		exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
+
+		//  Tell the client we are sending JSON data back
+		exchange.getResponse().getHeaders().setContentType(MediaType.APPLICATION_JSON);
+
+		//  Craft a user-friendly error message in JSON format
+		byte[] body = "{\"error\":\"Unauthorized\",\"message\":\"Invalid or missing token\"}"
+				.getBytes(StandardCharsets.UTF_8);
+
+		//  Write the JSON response back to the client using Reactive buffers
+		return exchange.getResponse().writeWith(Mono.just(exchange.getResponse().bufferFactory().wrap(body)));
+	}
+}

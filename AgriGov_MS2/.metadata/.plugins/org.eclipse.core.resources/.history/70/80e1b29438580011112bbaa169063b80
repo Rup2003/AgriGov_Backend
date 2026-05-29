@@ -1,0 +1,64 @@
+package com.example.APIGateway.security;
+
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.ReactiveSecurityContextHolder;
+import org.springframework.stereotype.Component;
+import org.springframework.web.server.ServerWebExchange;
+import org.springframework.web.server.WebFilter;
+import org.springframework.web.server.WebFilterChain;
+import reactor.core.publisher.Mono;
+
+// In a Reactive (Gateway) app, we use WebFilter instead of OncePerRequestFilter
+@Component
+public class JwtAuthenticationFilter implements WebFilter {
+
+	private final JwtService jwtService;
+
+	public JwtAuthenticationFilter(JwtService jwtService) {
+		this.jwtService = jwtService;
+	}
+
+	@Override
+	public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
+		String path = exchange.getRequest().getURI().getPath();
+
+		// SKIP PUBLIC ROUTES:
+		// If the user is trying to log in or access public data, bypass the token
+		// check.
+
+		if (path.startsWith("/auth/") || path.startsWith("/farmers/") || path.startsWith("/actuator/")
+				|| path.startsWith("/audits/")) {
+			return chain.filter(exchange); // Pass the request to the next step
+		}
+
+		// EXTRACT TOKEN: Look for the "Authorization" header in the HTTP request.
+		String authHeader = exchange.getRequest().getHeaders().getFirst(HttpHeaders.AUTHORIZATION);
+
+		if (authHeader == null || !authHeader.startsWith("Bearer ")) {
+			return chain.filter(exchange);
+		}
+
+		// VALIDATE TOKEN:
+		try {
+
+			String token = authHeader.substring(7);
+
+			// Ask JwtService to verify the token and extract the user's identity and roles
+			Authentication authentication = jwtService.toAuthentication(token);
+
+			// SET SECURITY CONTEXT:
+			// Tell Spring Security "This user is authenticated"
+
+			return chain.filter(exchange)
+					.contextWrite(ReactiveSecurityContextHolder.withAuthentication(authentication));
+
+		} catch (Exception ex) {
+			// INVALID TOKEN:
+			// and return a 401 Unauthorized status.
+			exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
+			return exchange.getResponse().setComplete();
+		}
+	}
+}

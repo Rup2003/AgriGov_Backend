@@ -1,0 +1,73 @@
+package com.example.APIGateway.security;
+
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.ReactiveSecurityContextHolder;
+import org.springframework.stereotype.Component;
+import org.springframework.web.server.ServerWebExchange;
+import org.springframework.web.server.WebFilter;
+import org.springframework.web.server.WebFilterChain;
+import reactor.core.publisher.Mono;
+
+// In a Reactive (Gateway) app, we use WebFilter instead of OncePerRequestFilter
+@Component
+public class JwtAuthenticationFilter implements WebFilter {
+
+	private final JwtService jwtService;
+
+	public JwtAuthenticationFilter(JwtService jwtService) {
+		this.jwtService = jwtService;
+	}
+
+	@Override
+	public Mono<Void> filter(ServerWebExchange exchange, WebFilterChain chain) {
+		String path = exchange.getRequest().getURI().getPath();
+
+		// 1. SKIP PUBLIC ROUTES:
+		// If the user is trying to log in or access public data, bypass the token
+		// check.
+		// (Note: It is usually better to handle this entirely in SecurityConfig to
+		// avoid duplication).
+		if (path.startsWith("/auth/") || path.startsWith("/farmers/") || path.startsWith("/actuator/")
+				|| path.startsWith("/audits/")) {
+			return chain.filter(exchange); // Pass the request to the next step
+		}
+
+		// 2. EXTRACT TOKEN: Look for the "Authorization" header in the HTTP request.
+		String authHeader = exchange.getRequest().getHeaders().getFirst(HttpHeaders.AUTHORIZATION);
+
+		// 3. NO TOKEN PROVIDED:
+		// If there's no header, or it doesn't start with "Bearer ", move along.
+		// SecurityConfig will later decide if this specific route actually required one
+		// and block it if so.
+		if (authHeader == null || !authHeader.startsWith("Bearer ")) {
+			return chain.filter(exchange);
+		}
+
+		// 4. VALIDATE TOKEN:
+		try {
+			// Remove the "Bearer " prefix (the first 7 characters) to get the raw token
+			// string
+			String token = authHeader.substring(7);
+
+			// Ask JwtService to verify the token and extract the user's identity and roles
+			Authentication authentication = jwtService.toAuthentication(token);
+
+			// 5. SET SECURITY CONTEXT:
+			// Tell Spring Security "This user is authenticated." We use contextWrite()
+			// because this is a Reactive app, and context is tied to the reactive stream,
+			// not a ThreadLocal.
+			return chain.filter(exchange)
+					.contextWrite(ReactiveSecurityContextHolder.withAuthentication(authentication));
+
+		} catch (Exception ex) {
+			// 6. INVALID TOKEN:
+			// If the token is expired, tampered with, or malformed, immediately halt the
+			// request
+			// and return a 401 Unauthorized status.
+			exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
+			return exchange.getResponse().setComplete();
+		}
+	}
+}

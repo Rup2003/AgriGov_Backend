@@ -1,0 +1,93 @@
+package com.example.APIGateway.security;
+
+import java.nio.charset.StandardCharsets;
+
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.security.config.annotation.web.reactive.EnableWebFluxSecurity;
+import org.springframework.security.config.web.server.SecurityWebFiltersOrder;
+import org.springframework.security.config.web.server.ServerHttpSecurity;
+import org.springframework.security.web.server.SecurityWebFilterChain;
+import reactor.core.publisher.Mono;
+
+@Configuration
+@EnableWebFluxSecurity // Enables Spring Security for a WebFlux (Reactive) application
+public class SecurityConfig {
+
+	private final JwtAuthenticationFilter jwtFilter;
+	private final JwtAuthenticationEntryPoint entryPoint;
+
+	public SecurityConfig(JwtAuthenticationFilter jwtFilter, JwtAuthenticationEntryPoint entryPoint) {
+		this.jwtFilter = jwtFilter;
+		this.entryPoint = entryPoint;
+	}
+
+	@Bean
+	public SecurityWebFilterChain securityWebFilterChain(ServerHttpSecurity http) {
+
+		return http
+				// Disable CSRF because we are using stateless JWTs, not browser session cookies
+				.csrf(ServerHttpSecurity.CsrfSpec::disable)
+
+				// Disable default login screens and basic auth popups (this is an API, not a
+				// website)
+				.httpBasic(ServerHttpSecurity.HttpBasicSpec::disable)
+				.formLogin(ServerHttpSecurity.FormLoginSpec::disable)
+
+				// Define how to handle security errors
+				.exceptionHandling(ex -> ex
+						// What to do if user is NOT logged in (401)
+						.authenticationEntryPoint(entryPoint)
+
+						// What to do if user IS logged in, but lacks the correct Role (403 Forbidden)
+						.accessDeniedHandler((exchange, denied) -> {
+							exchange.getResponse().setStatusCode(HttpStatus.FORBIDDEN);
+							exchange.getResponse().getHeaders().setContentType(MediaType.APPLICATION_JSON);
+
+							byte[] body = "{\"error\":\"Forbidden\"}".getBytes(StandardCharsets.UTF_8);
+
+							return exchange.getResponse()
+									.writeWith(Mono.just(exchange.getResponse().bufferFactory().wrap(body)));
+						}))
+
+				// Define the Routing Rules (Who can access what)
+				.authorizeExchange(auth -> auth
+
+						// PUBLIC ROUTES: Anyone can access these (Login, Health checks, etc.)
+						.pathMatchers("/auth/**", "/actuator/**", "/fallback/**", "/error", "/farmers/**").permitAll()
+
+						// ADMIN ROUTES: Only users with the "ADMIN" role
+						.pathMatchers("/admin/**", "/audit/**").hasRole("ADMIN").pathMatchers("/auth/users/*/status")
+						.hasRole("ADMIN")
+
+						// FARMER ROUTES: Only users with the "FARMER" role
+						.pathMatchers("/documents/upload").hasRole("FARMER").pathMatchers("/notifications/**")
+						.hasRole("FARMER")
+
+						// MULTI-ROLE ROUTES: Allowed if the user has ANY of the listed roles
+						.pathMatchers("/api/audits/**", "/api/compliance-records/**", "/api/reports/**")
+						.hasAnyRole("ADMIN", "COMPLAINCEOFFICER", "AUDITOR")
+
+						.pathMatchers("/documents/**").hasAnyRole("ADMIN", "RURALOFFICER")
+
+						.pathMatchers("/api/rural-projects/**").hasAnyRole("ADMIN", "MANAGER", "COMPLAINCEOFFICER")
+
+						.pathMatchers("/api/resources/**").hasAnyRole("ADMIN", "MANAGER", "AUDITOR")
+
+						.pathMatchers("/api/milestones/**")
+						.hasAnyRole("ADMIN", "COMPLAINCEOFFICER", "MANAGER", "AUDITOR")
+
+						// CATCH-ALL: Any request that doesn't match the rules above MUST be
+						// authenticated
+						.anyExchange().authenticated())
+
+				// Inject our custom JWT Filter into the security chain.
+				// We place it exactly where Spring usually looks for authentication.
+				.addFilterAt(jwtFilter, SecurityWebFiltersOrder.AUTHENTICATION)
+
+				// Finalize and build the configuration
+				.build();
+	}
+}
